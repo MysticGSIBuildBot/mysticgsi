@@ -16,6 +16,7 @@ import fsops
 import make
 import tools
 from tools.host import configure_environment
+from tools.image.adb import read_public_key
 from tools.image.signing import signing_parameters
 
 GSILIST = "tmp/gsilist.json"
@@ -171,7 +172,20 @@ def cmd_build(args):
     wt.debloat = not args.no_debloat
     wt.no_merge = args.no_merge
     wt.erofs_format = args.format
+    wt.base_firmware = args.base_firmware
     wt.avb_key = args.avb_key
+    wt.adb_insecure = args.adb_insecure
+    if wt.adb_insecure:
+        print(
+            "Warning: unauthenticated ADB is recommended for local testing only.",
+            file=sys.stderr,
+        )
+    if args.adb_pubkey is not None:
+        try:
+            wt.adb_pubkey = read_public_key(args.adb_pubkey)
+        except (OSError, ValueError) as e:
+            print(f"--adb-pubkey: {e}", file=sys.stderr)
+            return 2
 
     with buildlock.hold(on_busy=wait_for_lock):
         if "://" in args.source:
@@ -329,6 +343,14 @@ def main():
         "source", help="firmware URL or path to a local archive"
     )
     build.add_argument(
+        "--base-firmware",
+        metavar="PATH",
+        help=(
+            "previous full firmware or a directory of raw partition .img files "
+            "for an incremental payload.bin OTA"
+        ),
+    )
+    build.add_argument(
         "--type",
         default="auto",
         metavar="TYPE[:CUSTOM]",
@@ -356,6 +378,17 @@ def main():
         help="build EROFS compressed with this instead of ext4; typically "
         "30-50%% smaller, but the target device's kernel and fstab must "
         "support EROFS (and lzma)",
+    )
+    adb_options = build.add_mutually_exclusive_group()
+    adb_options.add_argument(
+        "--adb-pubkey",
+        metavar="PATH",
+        help="embed a personal ADB public key and require authentication",
+    )
+    adb_options.add_argument(
+        "--adb-insecure",
+        action="store_true",
+        help="disable ADB authentication for local testing",
     )
     build.set_defaults(func=cmd_build)
 

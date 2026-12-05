@@ -155,7 +155,7 @@ python -m venv .venv
 ## Usage
 
 ```sh
-.venv/bin/python cli.py build <name> <firmware|URL> [--type <type>] [--format <lz4|lz4hc|lzma>] [--compress]
+.venv/bin/python cli.py build <name> <firmware|URL> [--type <type>] [--format <lz4|lz4hc|lzma>] [--compress] [--adb-pubkey <adbkey.pub>]
 .venv/bin/python cli.py rebuild <name> [--compress]
 .venv/bin/python cli.py list
 .venv/bin/python cli.py clean
@@ -169,6 +169,17 @@ On Windows, run from the repository root:
 
 F2FS extraction on Windows needs a local NTFS working directory that allows
 case sensitivity. Use an up-to-date Python for Windows directory permissions.
+
+### Incremental OTAs
+
+Pass the matching previous full firmware or a directory of raw partition images:
+
+```sh
+.venv/bin/python cli.py build myrom update.zip --base-firmware previous-full-ota.zip
+```
+
+PUFFDIFF updates also need Rust/Cargo 1.83+ and `./setup_host.py --puffdiff`.
+ZUCCHINI and LZ4DIFF patches aren't supported.
 
 ### Commands
 
@@ -185,12 +196,15 @@ clean - Clean up all builds
 name - Name of the build
 firmware or URL - Path to the firmware or URL to download it from
 --type <type> - ROM type; default is auto (use an explicit type if detection fails)
+--base-firmware <path> - Matching previous full firmware or raw image directory
 --compress - Compress the output image into a ZIP
 --add <tag> - Add a tag to the build name
 --no-debloat - Keep the apps the patch set would otherwise remove
 --no-merge - Build separate images instead of merging partitions into system
 --format <lz4|lz4hc|lzma> - Build EROFS with this compressor instead of ext4
 --avb-key /path/to/key.pem - Sign with the specified RSA private key
+--adb-pubkey /path/to/adbkey.pub - Use your ADB public key
+--adb-insecure - Enable insecure ADB (can't be used with --adb-pubkey)
 ```
 
 By default, an image is signed with AOSP's AVB RSA-2048 test key. You can pass `--avb-key /path/to/key.pem` to sign with your own RSA private key.
@@ -204,7 +218,6 @@ To keep separate system and product partitions:
 This writes `*-system.img`, `*-product.img`, and images for any other partitions
 normally merged into system. Partitions already inside system stay there.
 The ZIP contains each image as `<partition>.img`; `rebuild` keeps this layout.
-These images require a device that mounts the separate partitions.
 
 By default, images are ext4. `--format` builds EROFS instead, typically
 30-50% smaller: lz4hc saves less than lzma but reads faster on the device.
@@ -219,12 +232,31 @@ Example:
     --type pixel --compress
 ```
 
+
+### ADB without a confirmation dialog
+
+Build a local debug image with a public key from the computer that will
+connect to it:
+
+```sh
+.venv/bin/python cli.py build pixel-debug firmware.zip --type pixel --adb-pubkey ~/.android/adbkey.pub
+```
+
+This replaces `/adb_keys` in a system-as-root image, requires ADB
+authentication, and adds `-adb-debug` to the filename. The matching
+private key stays on your computer.
+
+Without either ADB flag, MysticGSI does not override `ro.adb.secure`.
+`--adb-insecure` disables authentication and cannot be combined with
+`--adb-pubkey`.
+
 ## Development
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
 ```sh
 .venv/bin/ruff check .
+.venv/bin/python -m unittest discover -s tests -v
 ```
 
 ## GitHub Actions

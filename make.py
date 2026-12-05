@@ -5,11 +5,13 @@ import re
 import tempfile
 import traceback
 import zipfile
+from pathlib import Path
 from typing import ClassVar
 
 import fsops
 import tools
 from tools.config import DEFAULT_PARTITIONS
+from tools.image.adb import install_public_key, set_auth_mode
 from tools.isa import find_cpu_features
 from tools.porting import naming
 from tools.porting.context import PatchContext
@@ -100,6 +102,9 @@ class RomPorter:
         self.image_partitions = ["system"]
         self.output_images = {}
         self.avb_key = None
+        self.adb_pubkey: bytes | None = None
+        self.adb_insecure = False
+        self.base_firmware = None
         self.work_dir = f"{tmp_dir}/{rom_name}"
         self.cpu_warning = ""
 
@@ -214,16 +219,69 @@ class RomPorter:
 
     def _extract_firmware(self, archive_path: str) -> int:
         self.images_dir = os.path.join(self.work_dir, "images")
+        if self.base_firmware:
+            base_path = os.path.abspath(os.path.expanduser(self.base_firmware))
+            if Path(base_path).resolve().is_relative_to(Path(self.images_dir).resolve()):
+                self.log(
+                    "Previous firmware must be outside the build's images directory"
+                )
+                return -1
+            if not os.path.exists(base_path):
+                self.log(f"Previous firmware not found: {base_path}")
+                return -1
         fsops.rmrf(f"{self.images_dir}")
         os.mkdir(self.images_dir)
 
         self.image_files.clear()
-        rc = tools.extract_firmware(
-            archive_path=archive_path,
-            output_dir=self.images_dir,
-            target_partitions=RomPorter.PARTITION_NAMES,
-            logger=self.log,
-        )
+        source_images = None
+        base_dir = None
+        try:
+            if self.base_firmware:
+                source_images = {}
+                if os.path.isdir(base_path):
+                    # Caller supplied already-converted raw partition images.
+                    source_dir = base_path
+                elif os.path.isfile(base_path):
+                    base_dir = tempfile.mkdtemp(
+                        prefix="base_images_", dir=self.work_dir
+                    )
+                    self.log(
+                        "Extracting previous full firmware for incremental OTA..."
+                    )
+                    if tools.extract_firmware(
+                        archive_path=base_path,
+                        output_dir=base_dir,
+                        target_partitions=RomPorter.PARTITION_NAMES,
+                        logger=self.log,
+                    ) != 0:
+                        self.log("Could not extract previous firmware")
+                        return -1
+                    source_dir = base_dir
+                else:
+                    self.log(f"Previous firmware not found: {base_path}")
+                    return -1
+
+                for part in RomPorter.PARTITION_NAMES:
+                    image = os.path.join(source_dir, f"{part}.img")
+                    if os.path.isfile(image):
+                        source_images[part] = image
+                if not source_images:
+                    self.log(
+                        "No raw <partition>.img files found in previous firmware"
+                    )
+                    return -1
+
+            rc = tools.extract_firmware(
+                archive_path=archive_path,
+                output_dir=self.images_dir,
+                target_partitions=RomPorter.PARTITION_NAMES,
+                logger=self.log,
+                source_images=source_images,
+            )
+        finally:
+            # Never leave another full firmware's extracted images on disk.
+            if base_dir:
+                fsops.rmrf(base_dir)
         if rc != 0:
             self.log(f"Firmware extraction failed ({rc})")
             return -1
@@ -260,6 +318,11 @@ class RomPorter:
             ctx.resolve_partitions()
             ctx.capture_info()
             run_patches(ctx)
+            if self.adb_pubkey is not None:
+                install_public_key(
+                    self.partition_dirs["system"], self.adb_pubkey
+                )
+                self.log("Installed a personal ADB public key for debugging")
             self.rom_type = ctx.rom_type
             self.device_model = ctx.info.device_model
             self.device_codename = ctx.info.device_codename
@@ -328,6 +391,21 @@ class RomPorter:
             except Exception:
                 traceback.print_exc()
 
+                return -1
+
+        if self.adb_pubkey is not None or self.adb_insecure:
+            try:
+                set_auth_mode(
+                    system_dir,
+                    require_auth=not self.adb_insecure,
+                    separate_product=(
+                        self.partition_dirs["product"]
+                        if "product" in self.image_partitions
+                        else None
+                    ),
+                )
+            except (OSError, ValueError) as e:
+                self.log(f"Cannot configure ADB authentication: {e}")
                 return -1
 
         self._save_stock_labels(placements)
@@ -480,11 +558,23 @@ class RomPorter:
         )
         if self.no_merge:
             output_name += "-separate"
+        if self.adb_pubkey is not None:
+            output_name += "-adb-debug"
+        elif self.adb_insecure:
+            output_name += "-adb-insecure"
 
         try:
             system_size = self._write_image(output_name)
             if system_size is None:
                 return -1
+            if self.adb_pubkey is not None:
+                self.build_info_text += (
+                    "ADB: authentication required; personal public key embedded\n"
+                )
+            elif self.adb_insecure:
+                self.build_info_text += (
+                    "ADB: authentication disabled; isolated local testing only\n"
+                )
             if self.cpu_warning:
                 self.build_info_text += (
                     f"CPU compatibility: {self.cpu_warning}\n"

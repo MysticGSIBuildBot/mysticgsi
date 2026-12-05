@@ -64,8 +64,7 @@ def copy_missing_vndks(ctx: PatchContext) -> None:
         fsops.cp_r(os.path.join(system_ext, "apex"), system)
         fsops.rmrf(os.path.join(system_ext, "apex"))
 
-    # Preview builds report a codename (e.g. VanillaIceCream) instead of
-    # a version number, so try that before the SDK level.
+    # Fall back to the SDK carried by the image, not the ROM patch SDK.
     vndk_path = os.path.join(ctx.patches_dir, "vndk", android_version)
     if not os.path.exists(vndk_path):
         vndk_path = os.path.join(ctx.patches_dir, "vndk", android_sdk)
@@ -85,7 +84,7 @@ def apply_rom_patches(ctx: PatchContext) -> None:
 
     system_prop = ctx.partition_prop("system")
     android_version = str(system_prop.get_android_version())
-    android_sdk = str(system_prop.get_sdk_version())
+    patch_sdk = str(ctx.get_patch_sdk())
     system = ctx.system_root()
     product_prop = ctx.partition_prop("product")
     system_ext_prop = ctx.partition_prop("system_ext")
@@ -93,7 +92,7 @@ def apply_rom_patches(ctx: PatchContext) -> None:
     product = ctx.partition_dirs["product"]
     patch_path = os.path.join(ctx.patches_dir, "all", android_version)
 
-    rom_patches_dir = os.path.join(ctx.patches_dir, android_sdk, ctx.rom_type)
+    rom_patches_dir = os.path.join(ctx.patches_dir, patch_sdk, ctx.rom_type)
     if not re.fullmatch(r"\d+(?:\.\d+)*", android_version):
         rom_patches_dir = os.path.join(
             ctx.patches_dir, android_version, ctx.rom_type
@@ -131,7 +130,14 @@ def apply_rom_patches(ctx: PatchContext) -> None:
         else:
             ctx.log(f"No init for {android_version}; patching stock init")
             patch_init(ctx)
-    elif ctx.rom_type in ("magicos", "emui", "harmonyos", "pixel"):
+    elif ctx.rom_type in (
+        "magicos",
+        "emui",
+        "harmonyos",
+        "pixel",
+        "oxygenos",
+        "coloros",
+    ):
         patch_init(ctx)
 
     system_prop_file = os.path.join(rom_patches_dir, "system.prop")
